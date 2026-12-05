@@ -257,6 +257,7 @@ export async function listChats(req: Request, res: Response) {
       assignedToMe, // Новый параметр для фильтрации по текущему пользователю
       priority, 
       channel, 
+      organizationPhoneId,
       isHr,
       includeProfile, 
       search, // Новый параметр для поиска по тексту сообщения или номеру телефона
@@ -358,6 +359,14 @@ export async function listChats(req: Request, res: Response) {
     // Фильтрация по каналу
     if (channel && typeof channel === 'string' && ['whatsapp', 'telegram', 'website'].includes(channel)) {
       whereCondition.channel = channel;
+    }
+
+    // Фильтрация по номеру организации (WhatsApp-линия)
+    if (organizationPhoneId !== undefined && organizationPhoneId !== '') {
+      const phoneIdNum = Number.parseInt(String(organizationPhoneId), 10);
+      if (Number.isFinite(phoneIdNum)) {
+        whereCondition.organizationPhoneId = phoneIdNum;
+      }
     }
 
     // Фильтрация по статусу (поддерживаются несколько статусов, разделённых запятой)
