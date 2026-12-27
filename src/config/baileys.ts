@@ -32,6 +32,7 @@ import {
   statusesReplaceableBy,
   toRetryMessage,
 } from './baileysHelpers.js';
+import { isQuietType, parseBaileysContent, quoteText, reactionText, revokedText } from '../services/messageContent.js';
 import { createSignalKeyStore } from './baileysKeyStore.js';
 import qrcode from 'qrcode-terminal';
 import { createLogger } from './logging.js';
@@ -41,6 +42,8 @@ import path from 'path'; // Для работы с путями файлов
 import { notifyMessageStatus, notifyNewChat, notifyNewMessage, notifyChatsUpdated } from '../services/socketService.js'; // Socket.IO
 
 const logger = createLogger();
+
+const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 
 function consoleBaileysSendLog(event: string, data: Record<string, unknown> = {}) {
   try {
@@ -183,10 +186,9 @@ async function downloadAndSaveMedia(
 ): Promise<string | undefined> {
   try {
     const stream = await downloadContentFromMessage(messageContent, type);
-    let buffer = Buffer.from([]);
-    for await (const chunk of stream) {
-      buffer = Buffer.concat([buffer, chunk]);
-    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    const buffer = Buffer.concat(chunks);
 
     // Голосовые приходят как «audio/ogg; codecs=opus»: параметры в имя файла не берём.
     const extension = path.extname(originalFilename || '') || `.${messageContent.mimetype?.split(';')[0].split('/')[1] || 'bin'}`;
@@ -437,7 +439,7 @@ export async function ensureChat(
   receivingPhoneJid: string,
   remoteJid: string,
   name?: string,
-  options?: { reopenClosedTicket?: boolean }
+  options?: { reopenClosedTicket?: boolean; /** false — не поднимать чат в списке. */ touch?: boolean }
 ): Promise<number> {
   try {
     const shouldReopenClosedTicket = options?.reopenClosedTicket ?? true;
@@ -599,7 +601,7 @@ export async function ensureChat(
         }
       }
     } else {
-      const updateData: any = { lastMessageAt: new Date(), organizationPhoneId };
+      const updateData: any = { organizationPhoneId, ...(options?.touch === false ? {} : { lastMessageAt: new Date() }) };
       if (name && typeof name === 'string' && name.trim() && name !== chat.name) {
         updateData.name = name.trim();
       }
@@ -1103,10 +1105,9 @@ export async function startBaileys(organizationId: number, organizationPhoneId: 
               // logger.info(`[Message Upsert] Пропущено сообщение без контента (ID: ${msg.key.id})`);
               continue;
           }
-          if (msg.key.fromMe && !msg.message.conversation && !msg.message.extendedTextMessage && !msg.message.imageMessage && !msg.message.videoMessage && !msg.message.documentMessage && !msg.message.audioMessage && !msg.message.stickerMessage) {
-              // logger.info(`[Message Upsert] Пропущено исходящее системное сообщение (ID: ${msg.key.id})`);
-              continue;
-          }
+          const parsed = parseBaileysContent(msg.message);
+          // С телефона сотрудника берём только то, что увидел клиент: реакции и служебные события пропускаем.
+          if (!parsed || (msg.key.fromMe && (isQuietType(parsed.type) || parsed.type === 'unsupported'))) continue;
 
           // v7: поддержка LID alt-идентификаторов. В 6.7.x этих полей нет, поэтому используем fallback.
           const rawRemote: string = (msg.key as any).remoteJidAlt ?? msg.key.remoteJid ?? '';
@@ -1126,165 +1127,43 @@ export async function startBaileys(organizationId: number, organizationPhoneId: 
             const rawParticipant: string = (msg.key as any).participantAlt ?? msg.key.participant ?? remoteJid;
             const senderJid = jidNormalizedUser(msg.key.fromMe ? (currentSock?.user?.id || phoneJid) : rawParticipant);
 
-            let content: string | undefined;
-            let messageType: string = "unknown";
-            let mediaUrl: string | undefined;
-            let filename: string | undefined;
-            let mimeType: string | undefined;
-            let size: number | undefined;
-            let quotedMessageId: string | undefined;
-            let quotedContent: string | undefined;
+            const messageType = parsed.type;
+            const isQuiet = isQuietType(messageType);
+            const node = parsed.media?.node;
+            const filename: string | undefined = node?.fileName || undefined;
+            const mimeType: string | undefined = node?.mimetype || undefined;
+            const size: number | undefined = Number(node?.fileLength) || undefined;
+            let content = parsed.content;
+            let quotedMessageId = parsed.quoted?.id;
+            let quotedContent = parsed.quoted?.text;
 
-            const messageContent = msg.message;
-            
-            // Разбор различных типов сообщений
-            if (messageContent?.conversation) {
-                content = messageContent.conversation;
-                messageType = "text";
-                // Логируем только входящие сообщения
-                if (!msg.key.fromMe) {
-                  logger.info(`📥 [${messageType}] Входящее: "${content}" от ${remoteJid}`);
-                }
-            } else if (messageContent?.extendedTextMessage) {
-                content = messageContent.extendedTextMessage.text || undefined;
-                messageType = "text";
-                
-                // --- ОБРАБОТКА ОТВЕТА ---
-                const contextInfo = messageContent.extendedTextMessage.contextInfo;
-                if (contextInfo?.quotedMessage) {
-                    quotedMessageId = contextInfo.stanzaId ?? undefined;
-                    const qm = contextInfo.quotedMessage;
-                    // Получаем текст из разных возможных полей цитируемого сообщения
-                    quotedContent = qm.conversation || 
-                                    qm.extendedTextMessage?.text ||
-                                    qm.imageMessage?.caption ||
-                                    qm.videoMessage?.caption ||
-                                    qm.documentMessage?.fileName ||
-                                    '[Медиафайл]'; // Плейсхолдер для медиа без текста
-                    
-                    // Добавляем информацию об ответе к основному контенту
-                    const replyText = `ответил на: "${quotedContent}"`;
-                    if (content) {
-                        content = `${replyText}\n\n${content}`;
-                    } else {
-                        content = replyText;
-                    }
-                    
-                    if (!msg.key.fromMe) {
-                      logger.info(`  [reply] Ответ на сообщение ID: ${quotedMessageId}`);
-                    }
-                }
-                // --- КОНЕЦ: ОБРАБОТКА ОТВЕТА ---
-
-                // Логируем только входящие сообщения
-                if (!msg.key.fromMe) {
-                  logger.info(`📥 [${messageType}] Входящее: "${content}" от ${remoteJid}`);
-                }
-            } else if (messageContent?.imageMessage) {
-                messageType = "image";
-                content = messageContent.imageMessage.caption || undefined;
-                mimeType = messageContent.imageMessage.mimetype || undefined;
-                size = Number(messageContent.imageMessage.fileLength) || undefined;
-                // --- СКАЧИВАНИЕ И СОХРАНЕНИЕ ФОТО ---
-                mediaUrl = await downloadAndSaveMedia(messageContent.imageMessage, 'image');
-                // Логируем только входящие сообщения
-                if (!msg.key.fromMe) {
-                  logger.info(`📥 [${messageType}] Входящее: "${content || 'без подписи'}". MIME: ${mimeType}. Размер: ${size} от ${remoteJid}`);
-                }
-            } else if (messageContent?.videoMessage) {
-                messageType = "video";
-                content = messageContent.videoMessage.caption || undefined;
-                mimeType = messageContent.videoMessage.mimetype || undefined;
-                size = Number(messageContent.videoMessage.fileLength) || undefined;
-                // Логируем только входящие сообщения
-                if (!msg.key.fromMe) {
-                  logger.info(`📥 [${messageType}] Входящее: "${content || 'без подписи'}". MIME: ${mimeType}. Размер: ${size} от ${remoteJid}`);
-                }
-            } else if (messageContent?.documentMessage) {
-                messageType = "document";
-                filename = messageContent.documentMessage.fileName || undefined;
-                mimeType = messageContent.documentMessage.mimetype || undefined;
-                size = Number(messageContent.documentMessage.fileLength) || undefined;
-                // --- СКАЧИВАНИЕ И СОХРАНЕНИЕ ДОКУМЕНТА ---
-                mediaUrl = await downloadAndSaveMedia(messageContent.documentMessage, 'document', filename);
-                // Логируем только входящие сообщения
-                if (!msg.key.fromMe) {
-                  logger.info(`📥 [${messageType}] Входящее: Документ "${filename || 'без имени'}". MIME: ${mimeType}. Размер: ${size} от ${remoteJid}`);
-                }
-            } else if (messageContent?.audioMessage) {
-                messageType = "audio";
-                mimeType = messageContent.audioMessage.mimetype || undefined;
-                size = Number(messageContent.audioMessage.fileLength) || undefined;
-                // --- СКАЧИВАНИЕ И СОХРАНЕНИЕ АУДИО ---
-                mediaUrl = await downloadAndSaveMedia(messageContent.audioMessage, 'audio');
-                // Логируем только входящие сообщения
-                if (!msg.key.fromMe) {
-                  logger.info(`📥 [${messageType}] Входящее: Аудио. MIME: ${mimeType}. Размер: ${size} от ${remoteJid}`);
-                }
-            } else if (messageContent?.stickerMessage) {
-                messageType = "sticker";
-                mimeType = messageContent.stickerMessage.mimetype || undefined;
-                size = Number(messageContent.stickerMessage.fileLength) || undefined;
-                mediaUrl = await downloadAndSaveMedia(messageContent.stickerMessage, 'sticker');
-                // Логируем только входящие сообщения
-                if (!msg.key.fromMe) {
-                  logger.info(`📥 [${messageType}] Входящее: Стикер. MIME: ${mimeType}. Размер: ${size} от ${remoteJid}`);
-                }
-            } else if (messageContent?.locationMessage) {
-                messageType = "location";
-                content = `Latitude: ${messageContent.locationMessage.degreesLatitude}, Longitude: ${messageContent.locationMessage.degreesLongitude}`;
-                // Логируем только входящие сообщения
-                if (!msg.key.fromMe) {
-                  logger.info(`📥 [${messageType}] Входящее: Локация ${content} от ${remoteJid}`);
-                }
-            } else if (messageContent?.liveLocationMessage) {
-                messageType = "live_location";
-                content = `Live Location: Capt=${messageContent.liveLocationMessage.caption || 'N/A'}, Seq=${messageContent.liveLocationMessage.sequenceNumber}`;
-                // Логируем только входящие сообщения
-                if (!msg.key.fromMe) {
-                  logger.info(`📥 [${messageType}] Входящее: ${content} от ${remoteJid}`);
-                }
-            } else if (messageContent?.contactMessage) {
-                messageType = "contact";
-                content = `Контакт: ${messageContent.contactMessage.displayName || messageContent.contactMessage.vcard}`;
-                // Логируем только входящие сообщения
-                if (!msg.key.fromMe) {
-                  logger.info(`📥 [${messageType}] Входящее: ${content} от ${remoteJid}`);
-                }
-            } else if (messageContent?.contactsArrayMessage) {
-                messageType = "contacts_array";
-                content = `Контакты: ${messageContent.contactsArrayMessage.contacts?.map(c => c.displayName || c.vcard).join(', ') || 'пусто'}`;
-                // Логируем только входящие сообщения
-                if (!msg.key.fromMe) {
-                  logger.info(`📥 [${messageType}] Входящее: ${content} от ${remoteJid}`);
-                }
-            } else if (messageContent?.reactionMessage) {
-                messageType = "reaction";
-                content = `Реакция "${messageContent.reactionMessage.text}" на сообщение ${messageContent.reactionMessage.key?.id}`;
-                // Логируем только входящие сообщения
-                if (!msg.key.fromMe) {
-                  logger.info(`📥 [${messageType}] Входящее: ${content} от ${remoteJid}`);
-                }
-            } else if (messageContent?.protocolMessage) {
-                messageType = "protocol";
-                content = `Системное сообщение (тип: ${messageContent.protocolMessage.type})`;
-                // Не логируем системные сообщения
-            } else if (messageContent?.call) {
-                messageType = "call";
-                const callId = messageContent.call.callKey ? Buffer.from(messageContent.call.callKey).toString('hex') : 'unknown';
-                content = `Звонок от ${senderJid} (ID: ${callId})`;
-                // Логируем только входящие звонки
-                if (!msg.key.fromMe) {
-                  logger.info(`📥 [${messageType}] Входящее: ${content}`);
-                }
+            if (parsed.targetId) {
+              quotedMessageId = parsed.targetId;
+              const original = await prisma.message.findFirst({
+                where: { chat: { organizationId, channel: 'whatsapp', remoteJid }, whatsappMessageId: parsed.targetId },
+                select: { type: true, content: true },
+              });
+              if (original) {
+                quotedContent = quoteText(original.type, original.content);
+                if (messageType === 'protocol') content = revokedText(quotedContent);
+                else if (parsed.emoji) content = reactionText(parsed.emoji, quotedContent);
+              }
+            } else if (quotedContent) {
+              const replyText = `ответил на: "${quotedContent}"`;
+              content = content ? `${replyText}\n\n${content}` : replyText;
             }
 
-            if (messageType === "unknown" && Object.keys(messageContent || {}).length > 0) {
-                messageType = Object.keys(messageContent || {})[0];
-                logger.warn(`  [${messageType}] Неподдерживаемый или неизвестный тип сообщения. JID: ${remoteJid}`);
-            } else if (messageType === "unknown") {
-                 logger.warn(`  [Неизвестный] Сообщение без опознаваемого типа контента. JID: ${remoteJid}`);
-                 continue; // Пропускаем сохранение полностью пустых сообщений
+            let mediaUrl: string | undefined;
+            if (parsed.media && parsed.media.kind === 'video' && (size ?? 0) > MAX_VIDEO_BYTES) {
+              logger.warn(`[Baileys] видео ${size} байт больше предела, сохраняем сообщение без файла`);
+            } else if (parsed.media) {
+              mediaUrl = await downloadAndSaveMedia(node, parsed.media.kind, filename);
+            }
+
+            if (messageType === 'unsupported') {
+              logger.warn(`[Baileys] неподдерживаемое сообщение, поля: ${Object.keys(msg.message).join(', ')}`);
+            } else if (!msg.key.fromMe) {
+              logger.info(`📥 [${messageType}] Входящее: "${content}" от ${remoteJid}`);
             }
 
             // --- ИСПРАВЛЕНО: Более надежная обработка timestamp ---
@@ -1311,7 +1190,7 @@ export async function startBaileys(organizationId: number, organizationPhoneId: 
               myJid,
               remoteJid,
               contactName,
-              { reopenClosedTicket: !msg.key.fromMe }
+              { reopenClosedTicket: !msg.key.fromMe && !isQuiet, touch: !isQuiet }
             );
 
             const chatAssignment = await prisma.chat.findUnique({
@@ -1360,7 +1239,7 @@ export async function startBaileys(organizationId: number, organizationPhoneId: 
                     organizationId: organizationId,
                     isHr: chatAssignment?.isHr === true,
                     // Входящие сообщения по умолчанию не прочитаны оператором
-                    isReadByOperator: msg.key.fromMe || false, // Исходящие считаем прочитанными
+                    isReadByOperator: msg.key.fromMe || isQuiet, // Исходящие и реакции считаем прочитанными
                     // --- СОХРАНЕНИЕ ДАННЫХ ОТВЕТОВ ---
                     quotedMessageId: quotedMessageId,
                     quotedContent: quotedContent,
@@ -1368,7 +1247,9 @@ export async function startBaileys(organizationId: number, organizationPhoneId: 
             });
 
             // Увеличиваем счетчик непрочитанных сообщений для входящих сообщений
-            if (!msg.key.fromMe) {
+            if (isQuiet) {
+                // Реакция или удаление: чат не поднимаем и непрочитанным не делаем.
+            } else if (!msg.key.fromMe) {
                 await prisma.chat.update({
                     where: { id: chatId },
                     data: {

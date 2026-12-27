@@ -104,6 +104,18 @@ suite('работа с базой', () => {
       expect(row.waitingSince).toEqual(ago(59));
     });
 
+    it('реакция клиента ответа не требует', async () => {
+      const id = await chat({}, [[50, 'client'], [40, 'operator']]);
+      const add = (type: string, minutes: number) =>
+        prisma.message.create({
+          data: { organizationId: org, chatId: id, channel: 'whatsapp', type, content: 'x', fromMe: false, timestamp: ago(minutes) },
+        });
+      await add('reaction', 30);
+      expect(await findWaitingChats(org, { includeHr: true })).toHaveLength(0);
+      await add('contact', 20);
+      expect((await findWaitingChats(org, { includeHr: true }))[0].waitingSince).toEqual(ago(20));
+    });
+
     it('скрывает HR-чаты без доступа', async () => {
       await chat({ isHr: true }, [[10, 'client']]);
       expect(await findWaitingChats(org, { includeHr: false })).toHaveLength(0);

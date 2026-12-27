@@ -133,7 +133,8 @@ export class WABAService {
     const requestBody: any = {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
-      to: options.to,
+      // У клиента со скрытым номером вместо телефона идентификатор вида «KZ.123».
+      ...(/^[A-Z]{2}\./.test(options.to) ? { recipient: options.to } : { to: options.to }),
       type: options.type,
     };
 
@@ -434,6 +435,17 @@ export class WABAService {
    * Скачать медиа-файл из WhatsApp и загрузить на R2
    */
   async downloadAndUploadMedia(mediaId: string, mimeType: string): Promise<string> {
+    for (const delay of [1000, 4000]) {
+      try {
+        return await this.fetchMedia(mediaId, mimeType);
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+    return this.fetchMedia(mediaId, mimeType);
+  }
+
+  private async fetchMedia(mediaId: string, mimeType: string): Promise<string> {
     let step = 'get-media-url';
     try {
       // Шаг 1: Получаем URL медиа-файла
@@ -510,7 +522,7 @@ export class WABAService {
       'text/csv': '.csv',
     };
 
-    return mimeMap[mimeType] || '';
+    return mimeMap[mimeType.split(';')[0].trim()] || '';
   }
 }
 

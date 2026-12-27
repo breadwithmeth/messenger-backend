@@ -3,6 +3,14 @@
 import TelegramBot from 'node-telegram-bot-api';
 import { prisma } from '../config/authStorage.js';
 import { createLogger } from '../config/logging.js';
+import { locationText, UNSUPPORTED_TEXT } from './messageContent.js';
+
+/** Закрепление, вход в группу и подобное: клиент ничего не писал. */
+const SERVICE_EVENTS = [
+  'pinned_message', 'new_chat_members', 'left_chat_member', 'new_chat_title', 'new_chat_photo', 'delete_chat_photo',
+  'group_chat_created', 'supergroup_chat_created', 'channel_chat_created', 'migrate_to_chat_id', 'migrate_from_chat_id',
+  'message_auto_delete_timer_changed', 'write_access_allowed',
+];
 
 const logger = createLogger();
 
@@ -366,6 +374,34 @@ async function handleIncomingMessage(
       } catch (e) {
         logger.error('[Telegram] Ошибка сохранения голосового:', e);
       }
+    } else if (msg.audio || msg.video_note || msg.sticker) {
+      const file = (msg.audio || msg.video_note || msg.sticker)!;
+      messageType = msg.audio ? 'audio' : msg.video_note ? 'video' : 'sticker';
+      content = msg.audio ? msg.caption || '' : msg.sticker?.emoji || '';
+      size = file.file_size;
+      // Анимированные стикеры Telegram браузер картинкой не покажет: остаётся эмодзи.
+      const isPlayable = !msg.sticker || !(msg.sticker.is_animated || msg.sticker.is_video);
+      if (isPlayable) {
+        mimeType = msg.audio ? msg.audio.mime_type || 'audio/mpeg' : msg.video_note ? 'video/mp4' : 'image/webp';
+        const extension = msg.audio ? '.mp3' : msg.video_note ? '.mp4' : '.webp';
+        try {
+          const response = await fetch(await telegram.getFileLink(file.file_id));
+          const { saveMedia } = await import('./storageService.js');
+          mediaUrl = await saveMedia(Buffer.from(await response.arrayBuffer()), `telegram-${file.file_id}${extension}`, mimeType);
+        } catch (e) {
+          logger.error(`[Telegram] Ошибка сохранения файла (${messageType}):`, e);
+        }
+      }
+    } else if (msg.location) {
+      messageType = 'location';
+      content = locationText({ ...msg.location, name: msg.venue?.title, address: msg.venue?.address });
+    } else if (msg.poll) {
+      content = [`Опрос: ${msg.poll.question}`, ...msg.poll.options.map((option) => `• ${option.text}`)].join('\n');
+    } else if (SERVICE_EVENTS.some((event) => event in msg)) {
+      return;
+    } else {
+      messageType = 'unsupported';
+      content = UNSUPPORTED_TEXT;
     }
 
     // Сохраняем сообщение в БД

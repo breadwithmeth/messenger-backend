@@ -4,6 +4,7 @@ import { Request, Response } from 'express';
 import { createWABAService } from '../services/wabaService.js';
 import { prisma } from '../config/authStorage.js';
 import { ensureChat } from '../config/baileys.js';
+import { isQuietType, locationText, parseWabaContent, quoteText, UNSUPPORTED_TEXT } from '../services/messageContent.js';
 import { createLogger } from '../config/logging.js';
 import axios from 'axios';
 import { chatVisibilityWhere, messageVisibilityWhere, userCanAccessHrChats } from '../auth/hrAccess.js';
@@ -890,7 +891,7 @@ async function processWebhookChange(change: any) {
       const contacts = value.contacts || [];
       for (const message of value.messages) {
         // Находим контакт отправителя
-        const contact = contacts.find((c: any) => c.wa_id === message.from);
+        const contact = contacts.find((c: any) => (message.from ? c.wa_id === message.from : c.user_id === message.from_user_id));
         await handleIncomingMessage(orgPhone, message, contact);
       }
     }
@@ -926,14 +927,44 @@ async function handleMessageStatus(organizationPhoneId: number, status: any) {
 /**
  * Обработка входящего сообщения
  */
-async function handleIncomingMessage(orgPhone: any, message: any, contact?: any) {
+/** Сообщения, которые обрабатываются прямо сейчас: файл может скачиваться дольше, чем придёт повтор. */
+const inProgress = new Set<string>();
+
+export async function handleIncomingMessage(orgPhone: any, message: any, contact?: any) {
+  const key = `${orgPhone.id}:${message.id}`;
+  if (inProgress.has(key)) return;
+  inProgress.add(key);
+  try {
+    await saveIncomingMessage(orgPhone, message, contact);
+  } finally {
+    inProgress.delete(key);
+  }
+}
+
+async function saveIncomingMessage(orgPhone: any, message: any, contact?: any) {
   try {
     // Нормализуем номер в формат WhatsApp JID
-    const phoneNumber = message.from;
+    // Клиент с именем пользователя может скрыть номер: тогда вместо него приходит from_user_id вида «KZ.123».
+    const phoneNumber: string | undefined = message.from || message.from_user_id;
+    if (!phoneNumber) {
+      logger.warn(`WABA: сообщение ${message.id} без отправителя пропущено`);
+      return;
+    }
     const remoteJid = phoneNumber.includes('@') ? phoneNumber : `${phoneNumber}@s.whatsapp.net`;
     const wabaMessageId = message.id;
     const timestamp = new Date(parseInt(message.timestamp) * 1000);
     
+    // WhatsApp повторяет уведомление, если не дождался ответа: второй раз не сохраняем.
+    const inChat = { chat: { organizationId: orgPhone.organizationId, channel: 'whatsapp', remoteJid } };
+    const saved = await prisma.message.findFirst({
+      where: { ...inChat, organizationPhoneId: orgPhone.id, whatsappMessageId: wabaMessageId, timestamp },
+      select: { id: true },
+    });
+    if (saved) {
+      logger.info(`WABA: повторное уведомление о сообщении ${wabaMessageId} пропущено`);
+      return;
+    }
+
     // Извлекаем имя из контакта
     const contactName = contact?.profile?.name || undefined;
 
@@ -945,6 +976,7 @@ async function handleIncomingMessage(orgPhone: any, message: any, contact?: any)
     let mimeType: string | undefined;
     let quotedMessageId: string | undefined;
     let quotedContent: string | undefined;
+    let quotedByReaction: string | undefined;
     // Распарсенный ответ WhatsApp Flow (заполняется для nfm_reply)
     let parsedFlow: ParsedFlowResponse | null = null;
 
@@ -955,31 +987,12 @@ async function handleIncomingMessage(orgPhone: any, message: any, contact?: any)
       
       // Пытаемся найти цитируемое сообщение в БД
       const quotedDbMsg = await prisma.message.findFirst({
-        where: {
-          whatsappMessageId: quotedMessageId,
-          organizationPhoneId: orgPhone.id,
-        },
+        where: { ...inChat, whatsappMessageId: quotedMessageId },
         select: { content: true, type: true, mediaUrl: true },
       });
       
       if (quotedDbMsg) {
-        // Извлекаем контент в зависимости от типа
-        if (quotedDbMsg.type === 'text') {
-          quotedContent = quotedDbMsg.content;
-        } else if (quotedDbMsg.type === 'image') {
-          quotedContent = quotedDbMsg.content || '[Изображение]';
-        } else if (quotedDbMsg.type === 'video') {
-          quotedContent = quotedDbMsg.content || '[Видео]';
-        } else if (quotedDbMsg.type === 'document') {
-          quotedContent = quotedDbMsg.content || '[Документ]';
-        } else if (quotedDbMsg.type === 'audio') {
-          quotedContent = '[Аудио]';
-        } else if (quotedDbMsg.type === 'interactive_flow') {
-          // Цитата на Flow-форму: показываем текст карточки вместо [тип]
-          quotedContent = quotedDbMsg.content || '[Форма]';
-        } else {
-          quotedContent = quotedDbMsg.content || `[${quotedDbMsg.type}]`;
-        }
+        quotedContent = quoteText(quotedDbMsg.type, quotedDbMsg.content);
       } else {
         quotedContent = '[Сообщение не найдено]';
       }
@@ -1077,25 +1090,42 @@ async function handleIncomingMessage(orgPhone: any, message: any, contact?: any)
         logger.info(`📋 WABA Flow: Получен ответ формы от ${remoteJid}`);
       }
     } else if (message.type === 'location') {
-      // Обработка геолокации
       messageType = 'location';
-      const location = message.location;
-      
-      // Формируем красивое текстовое представление геолокации
-      const locationParts = [];
-      if (location.name) locationParts.push(location.name);
-      if (location.address && location.address !== location.name) locationParts.push(location.address);
-      
-      const locationText = locationParts.length > 0 
-        ? locationParts.join(', ') 
-        : 'Геолокация';
-      
-      // Создаем Google Maps ссылку для удобства
-      const mapsUrl = `https://www.google.com/maps?q=${location.latitude},${location.longitude}`;
-      
-      content = `📍 ${locationText}\nКоординаты: ${location.latitude}, ${location.longitude}\nКарта: ${mapsUrl}`;
+      content = locationText(message.location ?? {});
+    } else {
+      const reactedTo = message.reaction?.message_id;
+      const target = reactedTo
+        ? await prisma.message.findFirst({
+            where: { ...inChat, whatsappMessageId: reactedTo },
+            select: { type: true, content: true },
+          })
+        : null;
+      const parsed = parseWabaContent(message, target && quoteText(target.type, target.content));
+      if (!parsed) return;
+      messageType = parsed.type;
+      content = parsed.content;
+      if (reactedTo) {
+        quotedMessageId = reactedTo;
+        quotedByReaction = target ? quoteText(target.type, target.content) : undefined;
+      }
+      if (message.type === 'sticker' && message.sticker?.id) {
+        mimeType = message.sticker.mime_type || 'image/webp';
+        const wabaService = await createWABAService(orgPhone.id);
+        try {
+          mediaUrl = await wabaService?.downloadAndUploadMedia(message.sticker.id, mimeType!);
+        } catch (error) {
+          logger.error('❌ WABA: Ошибка загрузки стикера:', error);
+        }
+      }
+      if (messageType === 'unsupported') {
+        logger.warn(`WABA: неподдерживаемое сообщение ${message.type}/${message.unsupported?.type ?? '-'}`);
+      }
+    }
 
-      logger.info(`📍 WABA: Геолокация получена: ${locationText} (${location.latitude}, ${location.longitude})`);
+    if (!content.trim() && !['image', 'video', 'audio', 'document', 'sticker'].includes(messageType)) {
+      logger.warn(`WABA: пустое сообщение ${message.type}/${message.interactive?.type ?? '-'}`);
+      messageType = 'unsupported';
+      content = UNSUPPORTED_TEXT;
     }
 
     // Добавляем информацию о реплае к контенту (после обработки всех типов сообщений)
@@ -1107,6 +1137,8 @@ async function handleIncomingMessage(orgPhone: any, message: any, contact?: any)
         content = replyText;
       }
     }
+
+    const isQuiet = isQuietType(messageType);
 
     // Логируем входящее сообщение
     logger.info(`📥 WABA: Входящее [${messageType}]: "${content}" от ${remoteJid} (${contactName || 'Unknown'})`);
@@ -1140,7 +1172,8 @@ async function handleIncomingMessage(orgPhone: any, message: any, contact?: any)
       orgPhone.id,
       orgPhone.phoneJid,
       remoteJid,
-      contactName
+      contactName,
+      { reopenClosedTicket: !isQuiet, touch: !isQuiet }
     );
 
     const chatAssignment = await prisma.chat.findUnique({
@@ -1176,22 +1209,24 @@ async function handleIncomingMessage(orgPhone: any, message: any, contact?: any)
         mimeType,
         timestamp,
         status: 'received',
-        isReadByOperator: false,
+        isReadByOperator: isQuiet,
         isHr: chatAssignment?.isHr === true,
         // --- СОХРАНЕНИЕ ДАННЫХ ОТВЕТОВ ---
         quotedMessageId: quotedMessageId,
-        quotedContent: quotedContent,
+        quotedContent: quotedContent ?? quotedByReaction,
       },
     });
 
     // Увеличиваем счётчик непрочитанных
-    await prisma.chat.update({
-      where: { id: chatId },
-      data: {
-        unreadCount: { increment: 1 },
-        lastMessageAt: timestamp,
-      },
-    });
+    if (!isQuiet) {
+      await prisma.chat.update({
+        where: { id: chatId },
+        data: {
+          unreadCount: { increment: 1 },
+          lastMessageAt: timestamp,
+        },
+      });
+    }
 
     logger.info(`💾 WABA: Message saved to DB (chatId: ${chatId})`);
 
@@ -1249,6 +1284,7 @@ async function handleIncomingMessage(orgPhone: any, message: any, contact?: any)
     if (
       (isNewChat || isReopenedClosedChat) &&
       messageType !== 'flow_response' &&
+      !isQuiet &&
       chatAssignment?.isHr !== true
     ) {
       await autoSendCollectionFlowIfNeeded({

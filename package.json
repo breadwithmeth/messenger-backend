@@ -12,6 +12,7 @@
     "dev:clean-port": "lsof -nP -iTCP:3004 -sTCP:LISTEN -t | xargs -I{} kill -9 {} || true",
     "dev": "nodemon --watch src --ext ts --exec \"TS_NODE_PREFER_TS_EXTS=true TS_NODE_COMPILER_OPTIONS='{\\\"module\\\":\\\"ESNext\\\"}' node --experimental-specifier-resolution=node --loader ts-node/esm --no-warnings src/server.ts\"",
     "dev:restart": "npm run dev:clean-port && npm run dev",
+    "messages:repair": "node scripts/repair-empty-messages.mjs",
     "seed:test": "node scripts/seed-test-db.mjs",
     "waba:broadcast": "node scripts/waba-broadcast-template.js"
   },

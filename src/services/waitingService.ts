@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import prisma from '../config/prisma.js';
+import { QUIET_TYPES } from './messageContent.js';
 
 export type WaitingChat = { chatId: number; waitingSince: Date; assignedUserId: number | null; priority: string };
 
@@ -13,6 +14,7 @@ type WaitingOptions = {
  *
  * Ответом считается любое исходящее сообщение. Исключение — чат, переданный ботом
  * оператору: там ответы бота не считаются, а ожидание идёт с момента передачи.
+ * Реакции и служебные события ответа не требуют.
  */
 export async function findWaitingChats(
   organizationId: number,
@@ -42,6 +44,7 @@ export async function findWaitingChats(
       FROM "Message" m
       WHERE m."chatId" = c."id"
         AND m."fromMe" = false
+        AND m."type" NOT IN (${Prisma.join(QUIET_TYPES)})
         AND (reply.at IS NULL OR m."timestamp" > reply.at)
     ) w
     WHERE c."organizationId" = ${organizationId}

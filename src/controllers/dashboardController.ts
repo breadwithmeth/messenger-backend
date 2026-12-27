@@ -4,6 +4,7 @@ import prisma from '../config/prisma.js';
 import { createLogger } from '../config/logging.js';
 import { chatVisibilityWhere, userCanAccessHrChats } from '../auth/hrAccess.js';
 import { normalizeAppRole } from '../auth/roleUtils.js';
+import { QUIET_TYPES } from '../services/messageContent.js';
 import { findWaitingChats } from '../services/waitingService.js';
 import { getOrganizationSettings } from './settingsController.js';
 
@@ -43,6 +44,7 @@ const turnsCte = ({ organizationId, includeHr, from, to }: Scope) => Prisma.sql`
     JOIN "Chat" c ON c."id" = m."chatId"
     WHERE c."organizationId" = ${organizationId} ${hrFilter(includeHr)}
       AND m."timestamp" >= ${from} AND m."timestamp" < ${to}
+      AND m."type" NOT IN (${Prisma.join(QUIET_TYPES)})
   ),
   turns AS (
     SELECT t."chatId", t.ts, r.uid, EXTRACT(EPOCH FROM (r.ts - t.ts)) AS seconds
