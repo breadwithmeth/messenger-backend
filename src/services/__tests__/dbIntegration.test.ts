@@ -19,6 +19,7 @@ import { reopenWebsiteChatIfNeeded } from '../websiteWidgetService';
 import prisma from '../../config/prisma';
 import { runTicketAutomation } from '../ticketAutomation';
 import { findWaitingChats } from '../waitingService';
+import { getChatSummary } from '../../controllers/chatSummaryController';
 import { getDashboard } from '../../controllers/dashboardController';
 import { updateUser } from '../../controllers/userController';
 
@@ -199,6 +200,30 @@ suite('работа с базой', () => {
     const asOperator = response({ organizationId: org, userId: operator, isHr: false });
     await getDashboard({ query: {} } as any, asOperator);
     expect(asOperator.body.operators.map((item: any) => item.id)).toEqual([operator]);
+  });
+
+  it('счётчики чатов: вкладки сужаются по каналу и метке, меню считается целиком', async () => {
+    await chat({ tags: '["оплата"]', assignedUserId: operator }, [[9, 'client']]);
+    await chat({ tags: '["предоплата"]', channel: 'website' }, [[9, 'client'], [5, 'operator']]);
+    await chat({ tags: '["оплата"]', status: 'closed' }, [[9, 'client']]);
+    await chat({ tags: '["оплата"]', isHr: true }, [[9, 'client']]);
+    const summary = async (query: Record<string, string>) => {
+      const res = response({ organizationId: org, userId: operator, isHr: false });
+      await getChatSummary({ query } as any, res);
+      return res.body;
+    };
+
+    const whole = await summary({});
+    expect(whole).toMatchObject({
+      views: { all: 2, waiting: 1, mine: 1, unassigned: 1 },
+      waitingTotal: 1,
+      channels: { telegram: 1, website: 1 },
+      tags: [{ name: 'оплата', count: 1 }, { name: 'предоплата', count: 1 }],
+    });
+    const byTag = await summary({ tag: 'оплата' });
+    expect(byTag.views).toEqual({ all: 1, waiting: 1, mine: 1, unassigned: 0 });
+    expect(byTag.channels).toEqual(whole.channels);
+    expect((await summary({ channel: 'website' })).views.all).toBe(1);
   });
 
   describe('сотрудники', () => {

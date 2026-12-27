@@ -6,6 +6,7 @@ import { createLogger } from '../config/logging.js';
 import { prisma } from '../config/authStorage.js'; // Используем единый клиент Prisma
 import { canAccessChat, chatVisibilityWhere, messageVisibilityWhere, userCanAccessHrChats } from '../auth/hrAccess.js';
 import { normalizeAppRole } from '../auth/roleUtils.js';
+import { chatTags, hasTag } from '../services/chatTags.js';
 import { findWaitingChats } from '../services/waitingService.js';
 
 const logger = createLogger();
@@ -355,6 +356,11 @@ export async function listChats(req: Request, res: Response) {
       whereCondition.channel = channel;
     }
 
+    // Фильтрация по метке
+    if (typeof req.query.tag === 'string' && req.query.tag) {
+      whereCondition.tags = hasTag(req.query.tag);
+    }
+
     // Фильтрация по номеру организации (WhatsApp-линия)
     if (organizationPhoneId !== undefined && organizationPhoneId !== '') {
       const phoneIdNum = Number.parseInt(String(organizationPhoneId), 10);
@@ -462,6 +468,7 @@ export async function listChats(req: Request, res: Response) {
         unreadCount: true,
         lastMessageAt: true,
         ticketNumber: true,
+        tags: true,
         createdAt: true,
         ticketHistory: {
           where: {
@@ -599,6 +606,7 @@ export async function listChats(req: Request, res: Response) {
             }
           : null,
         unreadCount: chat._count.messages,
+        tags: chatTags(chat.tags),
         waitingSince: waitingSince.get(chat.id) ?? null,
         lastMessage: chat.messages.length > 0 ? chat.messages[0] : null,
         ticket: chat.ticketNumber

@@ -69,6 +69,7 @@ await prisma.quickReply.createMany({ data: [
 await prisma.organizationSettings.create({ data: { organizationId } });
 const widget = await prisma.websiteWidget.create({ data: { organizationId, publicKey: 'test-widget', name: 'Сайт' } });
 
+const TAGS = ['доставка', 'оплата', 'возврат', 'новый заказ'];
 let ticketNumber = 1000;
 const CHATS = 90;
 for (let i = 0; i < CHATS; i += 1) {
@@ -94,6 +95,7 @@ for (let i = 0; i < CHATS; i += 1) {
     assignedUserId: operator?.id ?? null, assignedAt: operator ? new Date(start + 2 * MIN) : null,
     status: operator ? 'open' : 'new',
     priority: pick(['normal', 'normal', 'normal', 'low', 'high', 'urgent']),
+    tags: i % 3 === 0 ? null : JSON.stringify(TAGS.slice(i % TAGS.length).slice(0, 1 + (i % 2))),
     createdAt: new Date(start),
     ...(channel === 'website' ? { websiteWidgetId: widget.id, websiteSession: { create: { websiteWidgetId: widget.id, tokenHash: 'test', visitorName: name } } } : {}),
   } });
