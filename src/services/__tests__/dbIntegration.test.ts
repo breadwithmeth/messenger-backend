@@ -15,6 +15,7 @@ jest.mock('../../config/logging', () => ({
   createLogger: () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 
+import { reopenWebsiteChatIfNeeded } from '../websiteWidgetService';
 import prisma from '../../config/prisma';
 import { runTicketAutomation } from '../ticketAutomation';
 import { findWaitingChats } from '../waitingService';
@@ -130,6 +131,10 @@ suite('работа с базой', () => {
       const closed = await load(silent);
       expect(closed).toMatchObject({ status: 'closed', closedAt: now, closeReason: 'Клиент не ответил за 24 ч' });
       expect(closed.ticketHistory.map((item) => item.changeType)).toEqual(['auto_closed']);
+
+      // Клиент написал снова: новый тикет не должен хранить причину закрытия прошлого.
+      await prisma.$transaction((tx) => reopenWebsiteChatIfNeeded(tx, closed));
+      expect(await load(silent)).toMatchObject({ status: 'new', closedAt: null, closeReason: null });
       for (const id of [fresh, unanswered, hr]) expect((await load(id)).status).toBe('open');
       expect((await load(parked)).status).toBe('pending');
       expect((await runTicketAutomation(now)).closed).toBe(0);

@@ -630,6 +630,7 @@ async function ensureTelegramChat(
           assignedAt: null,
           closedAt: null,
           resolvedAt: null,
+          closeReason: null,
           lastMessageAt: new Date(),
         },
       });

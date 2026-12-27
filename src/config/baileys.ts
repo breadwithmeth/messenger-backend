@@ -622,6 +622,7 @@ export async function ensureChat(
         updateData.assignedUserId = null;
         updateData.closedAt = null;
         updateData.resolvedAt = null;
+        updateData.closeReason = null;
 
         await prisma.chat.update({
           where: { id: chat.id },

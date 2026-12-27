@@ -303,6 +303,7 @@ export async function reopenWebsiteChatIfNeeded(
       assignedAt: null,
       closedAt: null,
       resolvedAt: null,
+      closeReason: null,
       lastMessageAt: new Date(),
     },
   });
