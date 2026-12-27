@@ -19,6 +19,8 @@ import {
   getFlowInfo,
   getFlowSubmissions,
 } from '../controllers/wabaController.js';
+import { getWabaBilling } from '../controllers/wabaBillingController.js';
+import { requireRole } from '../middlewares/requireRole.js';
 
 const router = express.Router();
 
@@ -33,6 +35,7 @@ router.get('/broadcast-template/jobs/:jobId', authMiddleware, getBroadcastTempla
 router.get('/diagnostics', authMiddleware, getDiagnostics);
 router.get('/templates', authMiddleware, getTemplates);
 router.get('/logs', authMiddleware, getWabaLogs);
+router.get('/billing', authMiddleware, requireRole(['admin', 'manager']), getWabaBilling);
 
 // WhatsApp Flows (форма сбора данных: Имя, Город, Адрес, Тип оплаты)
 router.post('/flow/create', authMiddleware, createCollectionFlow);
