@@ -131,6 +131,7 @@ export async function listTickets(req: Request, res: Response) {
           name: assignedUser.name
         } : null,
         client,
+        channel: ticket.channel,
         unreadCount: ticket._count.messages,
         isHr: ticket.isHr,
         createdAt: ticket.createdAt,
