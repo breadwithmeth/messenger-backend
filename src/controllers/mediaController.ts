@@ -4,6 +4,7 @@ import { Request, Response } from 'express';
 import * as fs from 'fs';
 import * as path from 'path';
 import multer from 'multer';
+import { decodeUploadFilename } from '../utils/uploadFilename.js';
 import { saveUploadedMedia, validateMediaFile } from '../services/mediaService.js';
 import { sendMessage, getBaileysSock } from '../config/baileys.js';
 import { getSocketReadyState } from '../config/baileysHelpers.js';
@@ -40,6 +41,10 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: 50 * 1024 * 1024, // 50MB максимум
+  },
+  fileFilter: (_req, file, done) => {
+    file.originalname = decodeUploadFilename(file.originalname);
+    done(null, true);
   },
 });
 

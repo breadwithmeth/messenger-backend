@@ -1619,7 +1619,7 @@ export async function sendMessage(
         messageType = 'document';
         filename = filename || (content as any).fileName || 'document'; // Приоритет переданному filename
         messageContent = (content as any).caption || '';
-        mimeType = 'application/octet-stream'; // По умолчанию
+        mimeType = (content as any).mimetype || 'application/octet-stream';
       } else if ((content as any).audio) {
         messageType = 'audio';
         mimeType = (content as any).mimetype || 'audio/mp4';
