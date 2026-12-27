@@ -830,7 +830,7 @@ export const sendMessageByChat = async (req: Request, res: Response) => {
       }
 
       if (!chat.websiteSession) {
-        return res.status(500).json({ error: 'У чата отсутствует сессия виджета сайта.' });
+        return res.status(409).json({ error: 'Посетитель ушёл с сайта, ответить ему здесь нельзя.' });
       }
 
       const now = new Date();

@@ -67,6 +67,7 @@ await prisma.quickReply.createMany({ data: [
   { organizationId, title: 'Завершение', text: 'Рады были помочь! Если появятся вопросы, напишите сюда же.' },
 ] });
 await prisma.organizationSettings.create({ data: { organizationId } });
+const widget = await prisma.websiteWidget.create({ data: { organizationId, publicKey: 'test-widget', name: 'Сайт' } });
 
 let ticketNumber = 1000;
 const CHATS = 90;
@@ -94,6 +95,7 @@ for (let i = 0; i < CHATS; i += 1) {
     status: operator ? 'open' : 'new',
     priority: pick(['normal', 'normal', 'normal', 'low', 'high', 'urgent']),
     createdAt: new Date(start),
+    ...(channel === 'website' ? { websiteWidgetId: widget.id, websiteSession: { create: { websiteWidgetId: widget.id, tokenHash: 'test', visitorName: name } } } : {}),
   } });
   await prisma.ticketHistory.create({ data: { chatId: chat.id, changeType: 'ticket_created', newValue: String(ticketNumber), description: `Создан тикет #${ticketNumber}`, createdAt: new Date(start) } });
 

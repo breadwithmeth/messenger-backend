@@ -380,7 +380,8 @@ export async function listChats(req: Request, res: Response) {
 
     // Фильтрация по приоритету
     if (priority && typeof priority === 'string') {
-      whereCondition.priority = priority;
+      // medium — прежнее название обычного приоритета, осталось у старых чатов
+      whereCondition.priority = priority === 'normal' ? { in: ['normal', 'medium'] } : priority;
     }
 
     // Фильтрация по назначению на текущего пользователя
@@ -401,6 +402,12 @@ export async function listChats(req: Request, res: Response) {
     if (req.query.waiting === 'true') {
       const waiting = await findWaitingChats(organizationId, { includeHr: canAccessHrChats });
       whereCondition.id = { in: waiting.map((item) => item.chatId) };
+    }
+
+    // Один чат: ссылка из тикета или с главной, когда его нет на загруженной странице списка
+    const chatIdFilter = Number(req.query.chatId);
+    if (Number.isInteger(chatIdFilter) && chatIdFilter > 0) {
+      whereCondition.AND = [{ id: chatIdFilter }];
     }
 
     // Построение сортировки

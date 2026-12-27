@@ -40,7 +40,8 @@ export async function listTickets(req: Request, res: Response) {
     };
 
     if (status) where.status = status as string;
-    if (priority) where.priority = priority as string;
+    // medium — прежнее название обычного приоритета, осталось у старых чатов
+    if (priority) where.priority = priority === 'normal' ? { in: ['normal', 'medium'] } : (priority as string);
     if (assignedUserId) where.assignedUserId = parseInt(assignedUserId as string);
     if (category) where.category = category as string;
 

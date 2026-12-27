@@ -14,7 +14,7 @@ const logger = createLogger();
 export const assignChatToOperator = async (req: Request, res: Response) => {
   const organizationId = res.locals.organizationId;
   const currentUserId = res.locals.userId;
-  const { chatId, operatorId: operatorIdRaw, priority = 'medium' } = req.body;
+  const { chatId, operatorId: operatorIdRaw, priority } = req.body;
   const canAccessHrChats = userCanAccessHrChats(res.locals);
 
   // Если operatorId не передан или равен 0, используем текущего авторизованного пользователя
@@ -77,6 +77,10 @@ export const assignChatToOperator = async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Оператор не найден' });
     }
 
+    if (!operator.isActive) {
+      return res.status(400).json({ error: 'Сотрудник отключён, выберите другого' });
+    }
+
     if (chat.isHr && !operator.isHr) {
       return res.status(403).json({ error: 'HR-чат можно назначить только HR-пользователю' });
     }
@@ -88,7 +92,7 @@ export const assignChatToOperator = async (req: Request, res: Response) => {
         assignedUserId: operatorId,
         assignedAt: new Date(),
         status: 'open',
-        priority: chat.channel === 'website' ? 'urgent' : priority,
+        priority: chat.channel === 'website' ? 'urgent' : priority ?? chat.priority,
       },
       include: {
         assignedUser: {
@@ -100,6 +104,18 @@ export const assignChatToOperator = async (req: Request, res: Response) => {
         },
       },
     });
+
+    if (chat.assignedUserId !== operatorId) {
+      await prisma.ticketHistory.create({
+        data: {
+          chatId: chatIdNum,
+          userId: currentUserId,
+          changeType: 'assigned',
+          newValue: String(operatorId),
+          description: `Ответственный: ${operator.name || operator.email}`,
+        },
+      });
+    }
 
     if (wasUnassigned && updatedChat.assignedUser) {
       // Патчим последнее входящее, если оно пришло без ответственного до взятия чата
@@ -196,6 +212,18 @@ export const unassignChat = async (req: Request, res: Response) => {
         status: 'open',
       },
     });
+
+    if (chat.assignedUserId) {
+      await prisma.ticketHistory.create({
+        data: {
+          chatId: chatIdNum,
+          userId: res.locals.userId,
+          changeType: 'unassigned',
+          oldValue: String(chat.assignedUserId),
+          description: 'Чат возвращён в общую очередь',
+        },
+      });
+    }
 
     logger.info(`✅ Назначение чата ${chatId} снято`);
     res.status(200).json({
@@ -528,6 +556,19 @@ export const setChatPriority = async (req: Request, res: Response) => {
       where: { id: chatIdNum },
       data: { priority },
     });
+
+    if (chat.priority !== priority) {
+      await prisma.ticketHistory.create({
+        data: {
+          chatId: chatIdNum,
+          userId: res.locals.userId,
+          changeType: 'priority_changed',
+          oldValue: chat.priority,
+          newValue: priority,
+          description: 'Приоритет изменён',
+        },
+      });
+    }
 
     logger.info(`✅ Приоритет чата ${chatIdNum} изменен на ${priority}`);
     res.status(200).json({
