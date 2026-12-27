@@ -9,6 +9,9 @@ import { createLogger } from '../config/logging.js';
 const logger = createLogger();
 
 // Конфигурация хранилища
+/** Отсюда же файлы раздаёт app.ts. __dirname в ES-модулях не существует. */
+const PUBLIC_DIR = path.join(process.cwd(), 'public');
+
 const STORAGE_TYPE = process.env.STORAGE_TYPE || 'local'; // 'local', 'r2', 's3'
 
 logger.info(`🗄️  [Storage] Инициализация Storage Service:`);
@@ -166,7 +169,7 @@ async function saveLocally(
   buffer: Buffer,
   filename: string
 ): Promise<string> {
-  const mediaDir = path.join(__dirname, '..', '..', 'public', 'media');
+  const mediaDir = path.join(PUBLIC_DIR, 'media');
   await fs.mkdir(mediaDir, { recursive: true });
 
   const filePath = path.join(mediaDir, filename);
@@ -249,7 +252,7 @@ async function deleteLocally(mediaUrl: string): Promise<void> {
   if (!mediaUrl.startsWith('/media/')) return;
 
   try {
-    const filePath = path.join(__dirname, '..', '..', 'public', mediaUrl);
+    const filePath = path.join(PUBLIC_DIR, mediaUrl);
     await fs.unlink(filePath);
     logger.info(`🗑️ Файл удален локально: ${filePath}`);
   } catch (error) {
@@ -333,7 +336,7 @@ async function checkLocalStorage(mediaUrl: string): Promise<boolean> {
   if (!mediaUrl.startsWith('/media/')) return false;
 
   try {
-    const filePath = path.join(__dirname, '..', '..', 'public', mediaUrl);
+    const filePath = path.join(PUBLIC_DIR, mediaUrl);
     await fs.access(filePath);
     return true;
   } catch {
