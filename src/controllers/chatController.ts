@@ -6,6 +6,7 @@ import { createLogger } from '../config/logging.js';
 import { prisma } from '../config/authStorage.js'; // Используем единый клиент Prisma
 import { canAccessChat, chatVisibilityWhere, messageVisibilityWhere, userCanAccessHrChats } from '../auth/hrAccess.js';
 import { normalizeAppRole } from '../auth/roleUtils.js';
+import { findWaitingChats } from '../services/waitingService.js';
 
 const logger = createLogger();
 
@@ -301,12 +302,9 @@ export async function listChats(req: Request, res: Response) {
         // Поиск по номеру телефона (remoteJid содержит номер)
         // Номера в формате: 79001234567@s.whatsapp.net или 123456789 (для Telegram)
         whereCondition.OR = whereCondition.OR || [];
-        whereCondition.OR.push({
-          remoteJid: {
-            contains: searchQuery.replace(/\D/g, ''), // Ищем только цифры
-            mode: 'insensitive',
-          },
-        });
+        // Без цифр в запросе этот фильтр совпал бы со всеми чатами.
+        const digits = searchQuery.replace(/\D/g, '');
+        if (digits) whereCondition.OR.push({ remoteJid: { contains: digits } });
         
         // Также ищем в имени чата
         whereCondition.OR.push({
@@ -342,12 +340,8 @@ export async function listChats(req: Request, res: Response) {
         });
 
         const matchingChatIds = matchingMessages.map((message) => message.chatId);
-        if (matchingChatIds.length > 0) {
-          whereCondition.OR = whereCondition.OR || [];
-          whereCondition.OR.push({
-            id: { in: matchingChatIds },
-          });
-        }
+        whereCondition.OR = whereCondition.OR || [];
+        whereCondition.OR.push({ id: { in: matchingChatIds } });
       }
 
       // Если результат пуст для OR условия, нужно обработать это правильно
@@ -372,7 +366,7 @@ export async function listChats(req: Request, res: Response) {
     // Фильтрация по статусу (поддерживаются несколько статусов, разделённых запятой)
     if (status && typeof status === 'string' && status.trim().length > 0) {
       const statuses = status.split(',').map(s => s.trim()).filter(s => s.length > 0);
-      const validStatuses = ['open', 'closed'];
+      const validStatuses = ['new', 'open', 'in_progress', 'pending', 'resolved', 'closed'];
       const filteredStatuses = statuses.filter(s => validStatuses.includes(s));
       
       if (filteredStatuses.length > 0) {
@@ -401,6 +395,12 @@ export async function listChats(req: Request, res: Response) {
     } else if (assigned === 'false') {
       // Неназначенные чаты
       whereCondition.assignedUserId = null;
+    }
+
+    // Только чаты, где клиент ждёт ответа
+    if (req.query.waiting === 'true') {
+      const waiting = await findWaitingChats(organizationId, { includeHr: canAccessHrChats });
+      whereCondition.id = { in: waiting.map((item) => item.chatId) };
     }
 
     // Построение сортировки
@@ -566,6 +566,11 @@ export async function listChats(req: Request, res: Response) {
       orderBy: orderBy,
     });
 
+    const waitingSince = new Map(
+      (await findWaitingChats(organizationId, { includeHr: canAccessHrChats, chatIds: chats.map((chat) => chat.id) }))
+        .map((item) => [item.chatId, item.waitingSince])
+    );
+
     // Преобразуем результат (без дополнительных запросов к Baileys)
     const wantProfile = String(includeProfile).toLowerCase() === 'true';
     const chatsWithLastMessage = chats.map((chat) => {
@@ -587,6 +592,7 @@ export async function listChats(req: Request, res: Response) {
             }
           : null,
         unreadCount: chat._count.messages,
+        waitingSince: waitingSince.get(chat.id) ?? null,
         lastMessage: chat.messages.length > 0 ? chat.messages[0] : null,
         ticket: chat.ticketNumber
           ? {

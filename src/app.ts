@@ -27,6 +27,7 @@ import contactRoutes from './routes/contactRoutes.js';
 import clientRoutes from './routes/clientRoutes.js'; // <-- Клиенты организации
 import workforceRoutes from './routes/workforceRoutes.js';
 import websiteWidgetRoutes from './routes/websiteWidgetRoutes.js';
+import settingsRoutes from './routes/settingsRoutes.js';
 import websiteWidgetPublicRoutes from './routes/websiteWidgetPublicRoutes.js';
 
 
@@ -116,6 +117,7 @@ app.use('/api/clients', clientRoutes); // <-- API для клиентов орг
 app.use('/api/workforce', workforceRoutes);
 app.use('/api/waba', wabaRoutes); // <-- ВАЖНО: ПЕРЕД /api, чтобы не перехватывался contactRoutes
 app.use('/api/website-widgets', websiteWidgetRoutes); // Публичное управление виджетами — до общего /api router
+app.use('/api/settings', settingsRoutes);
 app.use('/api', contactRoutes);
 app.use('/api/chat-assignment', chatAssignmentRoutes); // Новые маршруты для назначения чатов
 app.use('/api/message-read', messageReadRoutes); // Новые маршруты для непрочитанных сообщений

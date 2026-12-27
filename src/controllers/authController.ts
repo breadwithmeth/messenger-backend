@@ -23,6 +23,10 @@ export async function loginHandler(req: Request, res: Response) {
     return res.status(401).json({ error: 'Неверный email или пароль' });
   }
 
+  if (!user.isActive) {
+    return res.status(403).json({ error: 'Учётная запись отключена. Обратитесь к администратору.' });
+  }
+
   const token = jwt.sign(
     { userId: user.id, organizationId: user.organizationId },
     JWT_SECRET,

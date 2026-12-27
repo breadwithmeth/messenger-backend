@@ -321,14 +321,26 @@ async function verifyKeycloakJwt(token: string): Promise<AuthenticatedPrincipal 
   throw new Error(`Keycloak token verification failed. ${errors.join(' | ')}`);
 }
 
-async function attachCurrentHrAccess(principal: AuthenticatedPrincipal): Promise<AuthenticatedPrincipal> {
+const LAST_SEEN_INTERVAL_MS = 60_000;
+
+async function attachCurrentAccess(principal: AuthenticatedPrincipal): Promise<AuthenticatedPrincipal> {
   const user = await prisma.user.findFirst({
     where: {
       id: principal.userId,
       organizationId: principal.organizationId,
     },
-    select: { isHr: true },
+    select: { isHr: true, isActive: true, lastSeenAt: true },
   });
+
+  if (user && !user.isActive) {
+    throw new Error('User is deactivated');
+  }
+
+  if (user && Date.now() - (user.lastSeenAt?.getTime() ?? 0) > LAST_SEEN_INTERVAL_MS) {
+    void prisma.user
+      .updateMany({ where: { id: principal.userId }, data: { lastSeenAt: new Date() } })
+      .catch(() => undefined);
+  }
 
   return {
     ...principal,
@@ -338,10 +350,10 @@ async function attachCurrentHrAccess(principal: AuthenticatedPrincipal): Promise
 
 export async function authenticateToken(token: string): Promise<AuthenticatedPrincipal> {
   const local = verifyLocalJwt(token);
-  if (local) return attachCurrentHrAccess(local);
+  if (local) return attachCurrentAccess(local);
 
   const keycloak = await verifyKeycloakJwt(token);
-  if (keycloak) return attachCurrentHrAccess(keycloak);
+  if (keycloak) return attachCurrentAccess(keycloak);
 
   throw new Error('Invalid token');
 }

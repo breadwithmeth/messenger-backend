@@ -579,14 +579,27 @@ export const closeChat = async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Чат не найден' });
     }
 
-    // Закрываем чат
-    const updatedChat = await prisma.chat.update({
-      where: { id: chatIdNum },
-      data: {
-        status: 'closed',
-        unreadCount: 0, // Сбрасываем счетчик непрочитанных при закрытии
-      },
-    });
+    if (chat.status === 'closed') {
+      return res.status(200).json({ success: true, chat, message: 'Чат уже закрыт' });
+    }
+
+    const closeReason = typeof reason === 'string' && reason.trim() ? reason.trim() : null;
+    const [updatedChat] = await prisma.$transaction([
+      prisma.chat.update({
+        where: { id: chatIdNum },
+        data: { status: 'closed', closedAt: new Date(), closeReason, unreadCount: 0 },
+      }),
+      prisma.ticketHistory.create({
+        data: {
+          chatId: chatIdNum,
+          userId: res.locals.userId ?? null,
+          changeType: 'status_changed',
+          oldValue: chat.status,
+          newValue: 'closed',
+          description: `Чат закрыт сотрудником${closeReason ? `: ${closeReason}` : ''}`,
+        },
+      }),
+    ]);
 
     logger.info(`✅ Чат ${chatId} закрыт`);
     res.status(200).json({

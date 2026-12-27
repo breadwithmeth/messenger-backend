@@ -44,6 +44,18 @@ export async function listTickets(req: Request, res: Response) {
     if (assignedUserId) where.assignedUserId = parseInt(assignedUserId as string);
     if (category) where.category = category as string;
 
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    if (search) {
+      const digits = search.replace(/\D/g, '');
+      const number = Number(digits);
+      where.OR = [
+        { name: { contains: search, mode: 'insensitive' } },
+        { subject: { contains: search, mode: 'insensitive' } },
+        ...(digits ? [{ remoteJid: { contains: digits } }] : []),
+        ...(digits && number <= 2147483647 ? [{ ticketNumber: number }] : []),
+      ];
+    }
+
     // Пагинация
     const skip = (parseInt(page as string) - 1) * parseInt(limit as string);
     const take = parseInt(limit as string);
@@ -339,6 +351,11 @@ export async function changeTicketStatus(req: Request, res: Response) {
       if (reason) {
         updateData.closeReason = reason;
       }
+    } else {
+      // Тикет снова в работе: старые отметки о завершении исказили бы отчёты.
+      updateData.resolvedAt = null;
+      updateData.closedAt = null;
+      updateData.closeReason = null;
     }
 
     // Обновить тикет и создать запись в истории

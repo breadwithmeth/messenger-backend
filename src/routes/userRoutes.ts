@@ -1,6 +1,7 @@
 import { Router } from 'express';
-import { createUser, getUsersByOrganization, getMe } from '../controllers/userController.js';
+import { createUser, getUsersByOrganization, getMe, updateUser } from '../controllers/userController.js';
 import { authMiddleware } from '../middlewares/authMiddleware.js';
+import { requireRole } from '../middlewares/requireRole.js';
 
 const router = Router();
 
@@ -9,7 +10,10 @@ router.use(authMiddleware);
 
 // Маршрут для создания нового пользователя (оператора)
 // POST /api/users
-router.post('/', createUser);
+router.post('/', requireRole(['admin', 'manager']), createUser);
+
+// PATCH /api/users/:id — имя, роль, доступ, пароль
+router.patch('/:id', requireRole(['admin', 'manager']), updateUser);
 
 // Новый маршрут для получения списка пользователей
 // GET /api/users

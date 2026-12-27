@@ -5,12 +5,14 @@
   "main": "dist/server.js",
   "scripts": {
     "test": "jest",
+    "test:db": "TEST_DATABASE_URL=postgresql://messenger_test@127.0.0.1:5544/messenger_test_ci jest --runInBand dbIntegration",
     "lint": "eslint . --ext .ts",
     "build": "rm -rf dist && tsc && node -e \"require('fs').writeFileSync('dist/package.json', '{\\\"type\\\":\\\"module\\\"}\\n')\"",
     "start": "node dist/server.js",
     "dev:clean-port": "lsof -nP -iTCP:3004 -sTCP:LISTEN -t | xargs -I{} kill -9 {} || true",
     "dev": "nodemon --watch src --ext ts --exec \"TS_NODE_PREFER_TS_EXTS=true TS_NODE_COMPILER_OPTIONS='{\\\"module\\\":\\\"ESNext\\\"}' node --experimental-specifier-resolution=node --loader ts-node/esm --no-warnings src/server.ts\"",
     "dev:restart": "npm run dev:clean-port && npm run dev",
+    "seed:test": "node scripts/seed-test-db.mjs",
     "waba:broadcast": "node scripts/waba-broadcast-template.js"
   },
   "keywords": [],

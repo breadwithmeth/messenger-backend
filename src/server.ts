@@ -4,6 +4,7 @@ import app from './app.js';
 import { startWaSession } from './services/waService.js'; // Импортируйте startWaSession
 import { startAllTelegramBots, stopAllTelegramBots } from './services/telegramService.js'; // <-- НОВОЕ
 import { startBotOrderTracker, stopBotOrderTracker } from './services/botOrderTracker.js';
+import { startTicketAutomation, stopTicketAutomation } from './services/ticketAutomation.js';
 import { initializeSocketIO } from './services/socketService.js'; // <-- Socket.IO
 import { prisma } from './config/authStorage.js'; // Импортируйте prisma
 
@@ -82,6 +83,9 @@ server.listen(PORT, async () => {
 
   // Отслеживание статусов заказов «Налив» + уведомления клиентам
   startBotOrderTracker();
+
+  // Автозакрытие тикетов и другие правила из настроек организации
+  startTicketAutomation();
 });
 
 // Graceful shutdown - останавливаем ботов при выключении сервера
@@ -89,6 +93,7 @@ process.on('SIGINT', async () => {
   logger.info('[ServerShutdown] Получен сигнал SIGINT, останавливаем Telegram ботов...');
   await stopAllTelegramBots();
   stopBotOrderTracker();
+  stopTicketAutomation();
   logger.info('[ServerShutdown] Telegram боты остановлены');
   process.exit(0);
 });
@@ -97,6 +102,7 @@ process.on('SIGTERM', async () => {
   logger.info('[ServerShutdown] Получен сигнал SIGTERM, останавливаем Telegram ботов...');
   await stopAllTelegramBots();
   stopBotOrderTracker();
+  stopTicketAutomation();
   logger.info('[ServerShutdown] Telegram боты остановлены');
   process.exit(0);
 });
