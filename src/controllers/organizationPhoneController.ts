@@ -2,8 +2,8 @@
 import { Request, Response } from 'express';
 import { prisma } from '../config/authStorage.js';
 import { startBaileys, getBaileysSock, markManualDisconnect } from '../config/baileys.js';
+import { isSocketActive, isSocketOpen } from '../config/baileysHelpers.js';
 import { createLogger } from '../config/logging.js';
-import WebSocket from 'ws'; 
 const logger = createLogger();
 
 function normalizePhoneJid(phoneJid: string): string {
@@ -98,7 +98,7 @@ export async function listOrganizationPhones(req: Request, res: Response) {
             }
 
             const sock = getBaileysSock(phone.id);
-            const isLiveConnected = Boolean(sock?.user) && (sock?.ws as unknown as WebSocket | undefined)?.readyState === WebSocket.OPEN;
+            const isLiveConnected = Boolean(sock?.user) && isSocketOpen(sock);
 
             if (!isLiveConnected) {
                 return phone;
@@ -171,12 +171,10 @@ export async function connectOrganizationPhone(req: Request, res: Response) {
     // Защита от дублей: если сокет уже активен/подключается — не поднимаем вторую сессию (иначе conflict/replaced)
     const existingSock = getBaileysSock(organizationPhoneId);
     if (existingSock) {
-      const currentWebSocket = existingSock.ws as unknown as WebSocket;
-      const isOpen = currentWebSocket.readyState === WebSocket.OPEN;
-      const isConnecting = currentWebSocket.readyState === WebSocket.CONNECTING;
-      if (isOpen || isConnecting) {
+      const isOpen = isSocketOpen(existingSock);
+      if (isSocketActive(existingSock)) {
         const connectionStatus = isOpen ? 'connected' : 'connecting';
-        logger.info(`[connectOrganizationPhone] Сокет для ${phone.phoneJid} уже активен (readyState: ${currentWebSocket.readyState}).`);
+        logger.info(`[connectOrganizationPhone] Сокет для ${phone.phoneJid} уже активен.`);
         return res.status(200).json({ status: connectionStatus, message: 'WhatsApp session already active or connecting.' });
       }
     }

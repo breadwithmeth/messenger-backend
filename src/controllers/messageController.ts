@@ -2,6 +2,7 @@
 
 import { Request, Response } from 'express';
 import { getBaileysSock, sendMessage } from '../config/baileys.js';
+import { getSocketReadyState } from '../config/baileysHelpers.js';
 import { jidNormalizedUser } from '@whiskeysockets/baileys';
 import { createLogger } from '../config/logging.js';
 import { prisma } from '../config/authStorage.js'; // Для получения phoneJid
@@ -95,7 +96,7 @@ function getSocketSnapshot(sock: any) {
     hasSock: Boolean(sock),
     hasUser: Boolean(sock?.user),
     sockUserId: sock?.user?.id,
-    wsState: sock?.ws?.readyState,
+    wsState: getSocketReadyState(sock),
   };
 }
 

@@ -9,8 +9,6 @@ import makeWASocket, {
   AnyMessageContent,
   WAMessage,
   makeCacheableSignalKeyStore,
-  SignalDataTypeMap,
-  SignalDataSet,
   AuthenticationCreds,
   BufferJSON,
   Browsers,
@@ -23,13 +21,24 @@ import makeWASocket, {
   MediaType,
 } from '@whiskeysockets/baileys';
 import { Boom } from '@hapi/boom';
-import { createAuthDBAdapter, prisma, StoredDataType } from './authStorage.js';
+import { createAuthDBAdapter, prisma } from './authStorage.js';
+import {
+  getSocketReadyState,
+  isConflictDisconnect,
+  isSocketActive,
+  isSocketOpen,
+  mapDeliveryStatus,
+  shouldReconnect as shouldReconnectAfter,
+  statusesReplaceableBy,
+  toRetryMessage,
+} from './baileysHelpers.js';
+import { createSignalKeyStore } from './baileysKeyStore.js';
 import qrcode from 'qrcode-terminal';
 import { createLogger } from './logging.js';
 import { Buffer } from 'buffer';
 import * as fs from 'fs/promises'; // Для работы с файловой системой (удаление папок)
 import path from 'path'; // Для работы с путями файлов
-import { notifyNewChat, notifyNewMessage, notifyChatsUpdated } from '../services/socketService.js'; // Socket.IO
+import { notifyMessageStatus, notifyNewChat, notifyNewMessage, notifyChatsUpdated } from '../services/socketService.js'; // Socket.IO
 
 const logger = createLogger();
 
@@ -73,12 +82,6 @@ function getDisconnectInfo(lastDisconnect: ConnectionState['lastDisconnect']) {
   };
 }
 
-function isConflictDisconnect(lastDisconnect: ConnectionState['lastDisconnect']): boolean {
-  const info = getDisconnectInfo(lastDisconnect);
-  const msg = (info.message || '').toLowerCase();
-  return info.statusCode === 440 || msg.includes('conflict') || msg.includes('replaced');
-}
-
 function safeAsyncListener<T extends any[]>(
   eventName: string,
   handler: (...args: T) => Promise<void> | void
@@ -88,15 +91,6 @@ function safeAsyncListener<T extends any[]>(
       logger.error({ err }, `[Baileys] Unhandled error in listener: ${eventName}`);
     });
   };
-}
-
-function getSocketReadyState(sock?: WASocket): number | undefined {
-  return (sock?.ws as any)?.readyState;
-}
-
-function isSocketActive(sock?: WASocket): boolean {
-  const wsState = getSocketReadyState(sock);
-  return wsState === 0 || wsState === 1; // CONNECTING or OPEN
 }
 
 function deleteSocketIfCurrent(organizationPhoneId: number, sock: WASocket): void {
@@ -174,13 +168,6 @@ function consumeManualDisconnectReason(organizationPhoneId: number): string | un
   return reason;
 }
 
-// Интерфейс для кастомного хранилища сигналов
-interface CustomSignalStorage {
-  get<T extends keyof SignalDataTypeMap>(type: T, ids: string[]): Promise<{ [id: string]: SignalDataTypeMap[T]; }>;
-  set(data: SignalDataSet): Promise<void>;
-  del(keys: string[]): Promise<void>;
-}
-
 // --- НОВАЯ ВСПОМОГАТЕЛЬНАЯ ФУНКЦИЯ ---
 /**
  * Скачивает медиа из сообщения и сохраняет его в хранилище (R2/S3/Local).
@@ -212,7 +199,7 @@ async function downloadAndSaveMedia(
     // logger.info(`✅ Медиафайл сохранен: ${mediaUrl}`);
     return mediaUrl;
   } catch (error) {
-    logger.error('❌ Ошибка при скачивании или сохранении медиа:', error);
+    logger.error({ err: error, type }, '[Baileys] не удалось скачать или сохранить медиа; сообщение сохраняем без файла');
     return undefined;
   }
 }
@@ -238,7 +225,7 @@ async function closeSession(
     if (sock) {
       // Пытаемся корректно закрыть WebSocket соединение
       try {
-        if ((sock.ws as any).readyState === 1) { // OPEN
+        if (isSocketOpen(sock)) {
           await sock.end(new Error(reason));
           // logger.info(`✅ WebSocket соединение закрыто для ${phoneJid}`);
         } else {
@@ -707,58 +694,10 @@ export async function useDBAuthState(organizationId: number, phoneJid: string): 
     logger.info({ organizationId, phoneJid, authKey: key }, '[BaileysAuth] creds не найдены, инициализируем новые');
   }
 
-  // 2. Создание хранилища ключей (SignalStore)
-  const keys = {
-    async get<T extends keyof SignalDataTypeMap>(type: T, ids: string[]): Promise<{ [id: string]: SignalDataTypeMap[T] }> {
-      const data: { [id: string]: SignalDataTypeMap[T] } = {};
-      for (const id of ids.filter(Boolean)) {
-        const dbKey = `${type}-${id}`;
-        const storedData = await authDB.get(dbKey);
-        if (storedData) {
-          try {
-            if (storedData.type === 'base64_json') {
-              const decoded = Buffer.from(storedData.value, 'base64').toString('utf8');
-              data[id] = JSON.parse(decoded, BufferJSON.reviver);
-            } else if (storedData.type === 'buffer') {
-               data[id] = Buffer.from(storedData.value, 'base64') as any;
-            }
-          } catch (e) {
-            logger.warn(`Ошибка при получении/парсинге ключа ${dbKey}:`, e);
-            delete data[id]; // Удаляем невалидные данные
-          }
-        }
-      }
-      return data;
-    },
-    async set(data: SignalDataSet): Promise<void> {
-      const tasks: Promise<void>[] = [];
-      for (const key in data) {
-        const type = key as keyof SignalDataTypeMap;
-        const typeData = data[type];
-        if (typeData) {
-          for (const id in typeData) {
-            const value = (typeData as any)[id];
-            const dbKey = `${type}-${id}`;
-            if (value) {
-              let valueToStore: string;
-              let dataType: StoredDataType;
-              if (value instanceof Buffer) {
-                valueToStore = value.toString('base64');
-                dataType = 'buffer';
-              } else {
-                valueToStore = Buffer.from(JSON.stringify(value, BufferJSON.replacer), 'utf8').toString('base64');
-                dataType = 'base64_json';
-              }
-              tasks.push(authDB.set(dbKey, valueToStore, dataType));
-            } else {
-              tasks.push(authDB.delete(dbKey));
-            }
-          }
-        }
-      }
-      await Promise.all(tasks);
-    }
-  };
+  // 2. Хранилище сигнальных ключей
+  const keys = createSignalKeyStore(authDB, (dbKey, err) => {
+    logger.warn({ err, organizationId, authKey: key, dbKey }, '[BaileysAuth] ключ повреждён и пропущен');
+  });
 
   return {
     state: {
@@ -783,8 +722,8 @@ export async function useDBAuthState(organizationId: number, phoneJid: string): 
 export async function startBaileys(organizationId: number, organizationPhoneId: number, phoneJid: string): Promise<WASocket> {
   const existingSock = socks.get(organizationPhoneId);
   if (existingSock) {
-    const wsState = (existingSock.ws as any)?.readyState;
-    const isActive = wsState === 0 || wsState === 1; // CONNECTING or OPEN
+    const wsState = getSocketReadyState(existingSock);
+    const isActive = isSocketActive(existingSock);
     if (isActive) {
       logger.info({ organizationId, organizationPhoneId, phoneJid, wsState }, '[Baileys] startBaileys пропущен: сессия уже активна');
       if (wsState === 1 && existingSock.user) {
@@ -830,33 +769,21 @@ export async function startBaileys(organizationId: number, organizationPhoneId: 
     // Функция для получения исходного контента сообщения (для повторного шифрования при retry).
     // По документации: если сообщение неизвестно, ОБЯЗАТЕЛЬНО возвращаем undefined —
     // тогда Baileys запросит контент с телефона. Возврат фиктивного контента ломает retry.
+    // Ищем только свои сообщения и по ID, а не по remoteJid: собеседник может прийти
+    // как LID, тогда как в БД чат хранится по номеру телефона.
     getMessage: async (key) => {
-        logger.debug(`Попытка получить сообщение из getMessage: ${key.id} от ${key.remoteJid}`);
-        const normalizedRemoteJid = key.remoteJid ? jidNormalizedUser(key.remoteJid) : undefined;
-        if (!key.id || !normalizedRemoteJid) {
-            return undefined;
-        }
-        const msg = await prisma.message.findFirst({
-            where: {
-              channel: 'whatsapp',
-              whatsappMessageId: key.id,
-              remoteJid: normalizedRemoteJid,
-            },
-            select: {
-                content: true,
-                type: true,
-                mediaUrl: true,
-                mimeType: true,
-            }
-        });
-        // Возвращаем контент только если он полностью сохранен (текст).
-        // Для медиа caption-подобный контент не является оригинальным сообщением —
-        // возвращаем undefined, чтобы Baileys запросил оригинал с телефона.
-        if (msg?.type === 'text' && msg.content) {
-            return { conversation: msg.content };
-        }
-        return undefined;
-    }
+      if (!key.id) return undefined;
+      const stored = await prisma.message.findFirst({
+        where: {
+          channel: 'whatsapp',
+          organizationPhoneId,
+          whatsappMessageId: key.id,
+          fromMe: true,
+        },
+        select: { fromMe: true, content: true, type: true },
+      });
+      return toRetryMessage(stored);
+    },
   });
 
   // !!! КРИТИЧЕСКОЕ ИЗМЕНЕНИЕ: Добавляем созданный сокет в socks Map !!!
@@ -931,9 +858,13 @@ export async function startBaileys(organizationId: number, organizationPhoneId: 
 
       const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
       const manualDisconnectReason = consumeManualDisconnectReason(organizationPhoneId);
-      const conflictDisconnect = isConflictDisconnect(lastDisconnect);
-      const shouldReconnect =
-        !manualDisconnectReason && !conflictDisconnect && statusCode !== DisconnectReason.loggedOut;
+      const disconnectMessage = (lastDisconnect?.error as Error | undefined)?.message;
+      const conflictDisconnect = isConflictDisconnect(statusCode, disconnectMessage);
+      const shouldReconnect = shouldReconnectAfter({
+        statusCode,
+        message: disconnectMessage,
+        manualReason: manualDisconnectReason,
+      });
       const isQrPairingFlow = qrIssued && state.creds.registered !== true;
       logger.warn({ organizationId, organizationPhoneId, phoneJid, shouldReconnect, manualDisconnectReason, conflictDisconnect, isQrPairingFlow, registered: state.creds.registered, ...getDisconnectInfo(lastDisconnect) }, '[Baileys] соединение закрыто');
 
@@ -1134,47 +1065,30 @@ export async function startBaileys(organizationId: number, organizationPhoneId: 
     }
   }));
 
-  // v7: сохраняем LID/PN mapping в signalRepository, чтобы auth-state был совместим с новой адресацией.
-  try {
-    (currentSock.ev as any).on?.('lid-mapping.update', safeAsyncListener('lid-mapping.update', async (mapping: any) => {
-      const lidMappingStore = (currentSock as any).signalRepository?.lidMapping;
-      if (!lidMappingStore?.storeLIDPNMapping) {
-        logger.debug({ organizationPhoneId }, '[Baileys] lid-mapping.update: lidMapping store недоступен');
-        return;
+  // LID/PN mapping Baileys 7 сохраняет сам (см. lid-mapping.update в Socket/chats).
+
+  // Статусы доставки исходящих сообщений: отправлено -> доставлено -> прочитано.
+  currentSock.ev.on('messages.update', safeAsyncListener('messages.update', async (updates) => {
+    for (const { key, update } of updates) {
+      const status = mapDeliveryStatus(update.status);
+      if (!key.fromMe || !key.id || !status) continue;
+
+      const where = {
+        channel: 'whatsapp',
+        organizationPhoneId,
+        whatsappMessageId: key.id,
+        fromMe: true,
+        status: { in: statusesReplaceableBy(status) },
+      };
+      const message = await prisma.message.findFirst({ where, select: { id: true, chatId: true } });
+      if (!message) continue;
+
+      const changed = await prisma.message.updateMany({ where: { ...where, id: message.id }, data: { status } });
+      if (changed.count > 0) {
+        notifyMessageStatus(organizationId, message.id, status, message.chatId);
       }
-
-      const pairs: Array<[string, string]> = [];
-
-      if (Array.isArray(mapping)) {
-        for (const item of mapping) {
-          const lid = item?.lid ?? item?.id ?? item?.user;
-          const pn = item?.pn ?? item?.phoneNumber ?? item?.jid;
-          if (typeof lid === 'string' && typeof pn === 'string') {
-            pairs.push([lid, pn]);
-          }
-        }
-      } else if (mapping && typeof mapping === 'object') {
-        for (const [lid, pn] of Object.entries(mapping)) {
-          if (typeof lid === 'string' && typeof pn === 'string') {
-            pairs.push([lid, pn]);
-          }
-        }
-      }
-
-      if (!pairs.length) {
-        logger.debug({ organizationPhoneId }, '[Baileys] lid-mapping.update: пустой payload');
-        return;
-      }
-
-      for (const [lid, pn] of pairs) {
-        await lidMappingStore.storeLIDPNMapping(lid, pn);
-      }
-
-      logger.info({ organizationPhoneId, count: pairs.length }, '[Baileys] сохранены LID/PN mappings');
-    }));
-  } catch (e) {
-    logger.debug({ err: e, organizationPhoneId }, '[Baileys] lid-mapping.update handler не поддерживается этой версией');
-  }
+    }
+  }));
 
   // Обработчик получения новых сообщений
   currentSock.ev.on('messages.upsert', safeAsyncListener('messages.upsert', async ({ messages, type }) => { 
@@ -1831,7 +1745,7 @@ process.on('SIGINT', async () => {
   // Итерируем по всем активным сокетам и закрываем их
   for (const sockToClose of socks.values()) {
     // Проверяем, существует ли сокет и находится ли его WebSocket в состоянии OPEN (числовое значение 1)
-    if (sockToClose && (sockToClose.ws as any).readyState === 1) { 
+    if (isSocketOpen(sockToClose)) { 
       try {
         await sockToClose.end(new Error('Приложение завершает работу: SIGINT получен.'));
         logger.info(`Baileys socket для JID ${sockToClose.user?.id || 'неизвестно'} закрыт.`);
@@ -1839,7 +1753,7 @@ process.on('SIGINT', async () => {
         logger.error(`Ошибка при закрытии сокета: ${e}`);
       }
     } else if (sockToClose) {
-        logger.info(`Baileys socket для JID ${sockToClose.user?.id || 'неизвестно'} не был в состоянии OPEN (readyState: ${(sockToClose.ws as any)?.readyState}).`);
+        logger.info(`Baileys socket для JID ${sockToClose.user?.id || 'неизвестно'} не был в состоянии OPEN (readyState: ${getSocketReadyState(sockToClose)}).`);
     }
   }
   socks.clear(); // Очищаем Map после попытки закрытия всех сокетов

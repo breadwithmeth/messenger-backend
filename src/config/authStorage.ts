@@ -5,15 +5,25 @@ import prisma from './prisma.js';
 
 export type StoredDataType = 'json' | 'buffer' | 'base64_json';
 
-interface AuthDBAdapter {
+export interface AuthDBAdapter {
   // get/set теперь работают со строками, как и раньше
   get(key: string): Promise<{ value: string; type: StoredDataType } | null>;
   set(key: string, value: string, dataType: StoredDataType): Promise<void>;
   delete(key: string): Promise<void>;
+  /** Ключи, начинающиеся с prefix (пустая строка — все). */
+  listKeys(prefix: string): Promise<string[]>;
 }
 
 export function createAuthDBAdapter(organizationId: number, phoneJid: string): AuthDBAdapter {
   return {
+    async listKeys(prefix: string): Promise<string[]> {
+      const rows = await prisma.baileysAuth.findMany({
+        where: { organizationId, phoneJid, key: { startsWith: prefix } },
+        select: { key: true },
+      });
+      return rows.map((row) => row.key);
+    },
+
     async get(key: string): Promise<{ value: string; type: StoredDataType } | null> {
       try {
         const record = await prisma.baileysAuth.findUnique({

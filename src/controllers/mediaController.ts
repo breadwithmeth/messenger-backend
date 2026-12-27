@@ -6,6 +6,7 @@ import * as path from 'path';
 import multer from 'multer';
 import { saveUploadedMedia, validateMediaFile } from '../services/mediaService.js';
 import { sendMessage, getBaileysSock } from '../config/baileys.js';
+import { getSocketReadyState } from '../config/baileysHelpers.js';
 import { jidNormalizedUser } from '@whiskeysockets/baileys';
 import { prisma } from '../config/authStorage.js';
 import { createLogger } from '../config/logging.js';
@@ -30,7 +31,7 @@ function getSocketSnapshot(sock: any) {
     hasSock: Boolean(sock),
     hasUser: Boolean(sock?.user),
     sockUserId: sock?.user?.id,
-    wsState: sock?.ws?.readyState,
+    wsState: getSocketReadyState(sock),
   };
 }
 
