@@ -172,7 +172,7 @@ function consumeManualDisconnectReason(organizationPhoneId: number): string | un
 /**
  * Скачивает медиа из сообщения и сохраняет его в хранилище (R2/S3/Local).
  * @param messageContent Содержимое сообщения (например, imageMessage).
- * @param type Тип медиа ('image', 'video', 'audio', 'document').
+ * @param type Тип медиа ('image', 'video', 'audio', 'document', 'sticker').
  * @param originalFilename Имя файла (для документов).
  * @returns URL к сохраненному файлу.
  */
@@ -188,7 +188,8 @@ async function downloadAndSaveMedia(
       buffer = Buffer.concat([buffer, chunk]);
     }
 
-    const extension = path.extname(originalFilename || '') || `.${messageContent.mimetype?.split('/')[1] || 'bin'}`;
+    // Голосовые приходят как «audio/ogg; codecs=opus»: параметры в имя файла не берём.
+    const extension = path.extname(originalFilename || '') || `.${messageContent.mimetype?.split(';')[0].split('/')[1] || 'bin'}`;
     const mimetype = messageContent.mimetype || 'application/octet-stream';
     const filename = originalFilename || `file-${Date.now()}${extension}`;
 
@@ -1224,6 +1225,7 @@ export async function startBaileys(organizationId: number, organizationPhoneId: 
                 messageType = "sticker";
                 mimeType = messageContent.stickerMessage.mimetype || undefined;
                 size = Number(messageContent.stickerMessage.fileLength) || undefined;
+                mediaUrl = await downloadAndSaveMedia(messageContent.stickerMessage, 'sticker');
                 // Логируем только входящие сообщения
                 if (!msg.key.fromMe) {
                   logger.info(`📥 [${messageType}] Входящее: Стикер. MIME: ${mimeType}. Размер: ${size} от ${remoteJid}`);

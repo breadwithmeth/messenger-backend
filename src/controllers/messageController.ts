@@ -1406,7 +1406,10 @@ export const sendMessageByChat = async (req: Request, res: Response) => {
               mediaUrl,
             });
             
-            const response = await axios.get(mediaUrl, { responseType: 'arraybuffer' });
+            // Локальное хранилище отдаёт короткий адрес «/media/…» на этом же сервере.
+            const downloadUrl = new URL(mediaUrl, `http://localhost:${process.env.PORT || 3000}`).href;
+            const response = await axios.get(downloadUrl, { responseType: 'arraybuffer' });
+            const contentType = String(response.headers['content-type'] || '');
             const buffer = Buffer.from(response.data);
 
             logger.info(`[sendMessageByChat] Медиафайл успешно скачан`, {
@@ -1434,12 +1437,13 @@ export const sendMessageByChat = async (req: Request, res: Response) => {
               messageContentObj = mediaContent;
             } else if (type === 'audio') {
               mediaContent.audio = buffer;
-              mediaContent.mimetype = 'audio/ogg; codecs=opus';
+              // WhatsApp не проигрывает mp3 и m4a, если назвать их ogg.
+              mediaContent.mimetype = /^audio\/(?!ogg)/.test(contentType) ? contentType : 'audio/ogg; codecs=opus';
               messageContentObj = mediaContent;
             } else if (type === 'document') {
               mediaContent.document = buffer;
               mediaContent.fileName = filename || 'document';
-              mediaContent.mimetype = 'application/octet-stream';
+              mediaContent.mimetype = contentType || 'application/octet-stream';
               messageContentObj = mediaContent;
             }
 
