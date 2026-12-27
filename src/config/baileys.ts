@@ -874,7 +874,8 @@ export async function startBaileys(organizationId: number, organizationPhoneId: 
 
         await prisma.organizationPhone.update({
           where: { id: organizationPhoneId },
-          data: { status: 'loading', qrCode: null },
+          // restartRequired приходит сразу после сканирования: код принят, нового QR не будет.
+          data: { status: statusCode === DisconnectReason.restartRequired ? 'reconnecting' : 'loading', qrCode: null },
         }).catch(() => undefined);
 
         logger.info({ organizationId, organizationPhoneId, phoneJid }, '[Baileys] QR-flow закрыт до сканирования, запускаем получение нового QR');
